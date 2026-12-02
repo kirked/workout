@@ -1476,8 +1476,22 @@ function go(v, { keepScroll = false } = {}) {
 /** Top-bar History / Body buttons: open the view, or close it and return to where you were. */
 function toggleOverlay(name) {
   if (view.name === name) { const back = histReturn || { name: 'home' }; histReturn = null; return go(back); }
+  const exId = name === 'history' ? currentWorkoutEx() : null;
   if (!OVERLAYS.includes(view.name)) histReturn = { ...view, scrollY: $('#scroller').scrollTop };
-  go({ name });
+  if (exId) setCfg('histEx', exId);
+  go(exId ? { name, exId } : { name });
+}
+
+let lastTouchedEx = null;              // { date, exId } of the exercise last tapped or typed in during a workout
+/** In an open workout: the exercise last touched, else the one with the newest set saved that day, else the first. */
+function currentWorkoutEx() {
+  if (view.name !== 'workout') return null;
+  const ids = [...document.querySelectorAll('#main .ex[data-ex]')].map(el => el.dataset.ex);
+  if (!ids.length) return null;
+  if (lastTouchedEx?.date === view.date && ids.includes(lastTouchedEx.exId)) return lastTouchedEx.exId;
+  let newest = null;
+  for (const r of Store.set.values()) if (r.date === view.date && ids.includes(r.exId) && (!newest || r.ts > newest.ts)) newest = r;
+  return newest ? newest.exId : ids[0];
 }
 
 function startWorkout() {
@@ -1932,6 +1946,12 @@ function init() {
   });
   const main = $('#main');
   initSwipe(main);
+  const touchEx = e => {
+    const ex = view.name === 'workout' && e.target.closest('.ex[data-ex]');
+    if (ex) lastTouchedEx = { date: view.date, exId: ex.dataset.ex };
+  };
+  main.addEventListener('focusin', touchEx);
+  main.addEventListener('click', touchEx);
   main.addEventListener('input', e => {
     if (e.target.matches('.set input')) saveSetInput(e.target);
     if (e.target.matches('.meas-in[data-m]')) saveMeasInput(e.target);

@@ -251,15 +251,12 @@ button.last { text-decoration: underline dotted rgba(142,142,147,.6); text-under
   text-align: center; color: var(--text); padding: 11px 0; border-radius: 9px; -webkit-appearance: none; appearance: none;
 }
 .set input::placeholder { color: var(--muted); opacity: .5; font-weight: 400; }
-.set .at { flex: 0 0 auto; font-size: 12px; color: var(--muted); }
+.set.invalid, .set.invalid:focus-within { border-color: var(--danger); }
 .wo-actions { display: flex; gap: 10px; margin-top: 4px; }
 .wo-actions .btn { flex: 1; }
 @media (max-width: 359px) {
   .sets { margin-left: 4px; gap: 4px; }
-  .set { flex-direction: column; padding: 0; }
-  .set .at { display: none; }
-  .set input { padding: 8px 0; }
-  .set .reps { border-bottom: 1px solid var(--sep); border-radius: 9px 9px 0 0; }
+  .set input { font-size: 15px; }
 }
 @media (min-width: 600px) {
   .sets { gap: 8px; margin-left: 16px; }
@@ -271,6 +268,7 @@ button.last { text-decoration: underline dotted rgba(142,142,147,.6); text-under
 .card-head .count { font-size: 13px; color: var(--muted); font-weight: 600; background: var(--fill); padding: 2px 8px; border-radius: 10px; }
 .ex-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px; border-top: .5px solid var(--sep); min-height: 52px; }
 .ex-name { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 0; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ex-name small { display: block; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .stepper { display: inline-flex; align-items: center; background: var(--fill); border-radius: 10px; height: 34px; }
 .stepper button { width: 34px; height: 34px; border: 0; background: none; color: var(--accent); font-size: 20px; font-weight: 500; line-height: 1; }
 .stepper span { min-width: 50px; text-align: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -573,6 +571,21 @@ function fmtSets(recs, u) {
   }
   return runs.map(({ s, n }) => (n > 1 ? `${n}⨉${NB}${s}` : s)).join(', ');
 }
+/** Set entry box text: just the weight when the reps are the default and the weight is whole; else reps.weight
+ *  (a fraction needs the reps so it can't be misread: 10.22.5). Old reps-only records show as "12.". */
+function setEntry(reps, w, def) {
+  if (w == null) return reps == null ? '' : `${reps}.`;
+  return reps == null || (reps === def && Number.isInteger(w)) ? String(w) : `${reps}.${w}`;
+}
+/** "135" → default reps at 135; "8.135" → 8 reps at 135; "8.22.5" → 8 reps at 22.5. Anything else (e.g. "12.") → null. */
+function parseEntry(t, def) {
+  const m = /^(\d+)(?:\.(\d+)(?:\.(\d+))?)?$/.exec(t);
+  if (!m) return null;
+  if (m[2] == null) return { reps: def, w: +m[1] };
+  const reps = +m[1];
+  if (reps < 1 || reps > 999) return null;
+  return { reps, w: m[3] == null ? +m[2] : +`${m[2]}.${m[3]}` };
+}
 
 /* =========================================================
    Queries
@@ -617,6 +630,22 @@ function loggedBps(dateStr) {
 /** Sets shown for an exercise on a date: the user's +/− adjustment for that day, else the default; never fewer than are logged. */
 const setsKey = (date, exId) => `sets.${date}_${exId}`;
 const setCount = (ex, date, maxN = 0) => Math.max(1, maxN, cfg(setsKey(date, ex.id), ex.sets || 1));
+const DEF_REPS = 10;
+/** Default reps for set n. `ex.reps` is optional (older records lack it); a shorter list repeats its last value. */
+const defReps = (ex, n) => (ex.reps?.length ? ex.reps[Math.min(n, ex.reps.length) - 1] : DEF_REPS);
+/** "10" when every set has the same default, else one per set: "12, 10, 8". */
+const repsText = ex => {
+  const a = Array.from({ length: ex.sets || 1 }, (_, i) => defReps(ex, i + 1));
+  return a.every(v => v === a[0]) ? String(a[0]) : a.join(', ');
+};
+/** Any non-digit separates values, so "12, 10, 8" or "12.10.8" from a decimal keypad both work. */
+function setRepsFrom(ex, text) {
+  const a = (text.match(/\d+/g) || []).map(Number).filter(v => v >= 1 && v <= 999);
+  if (!a.length) delete ex.reps;
+  else ex.reps = a.every(v => v === a[0]) ? [a[0]] : a;
+}
+const repsField = value => ({ name: 'reps', label: 'Reps per set (e.g. 10, or 12, 10, 8)', type: 'text', value,
+  attrs: 'inputmode="decimal" maxlength="60" autocorrect="off" spellcheck="false"' });
 
 /** A day's workout is done when the user tapped Done, or every exercise of each logged body part has its default sets. */
 function isDayDone(dateStr) {
@@ -865,7 +894,7 @@ Views.workout = v => {
       ${body}${restore}</section>`;
   }).join('');
   return `<div class="page-head"><div class="kicker">${esc(fmtDateLong(v.date))}</div><h1>${names(list)}</h1>
-      <div class="legend">Enter each set as <b class="c-reps">reps</b> ⋅ <b class="c-wt">${u}</b>. Saved automatically.</div></div>
+      <div class="legend">Enter the <b class="c-wt">${u}</b> for the default reps, or <b class="c-reps">reps</b>.<b class="c-wt">${u}</b> (8.135, or 8.22.5). Saved automatically.</div></div>
     ${secs}
     <div class="wo-actions"><button class="btn" data-act="wo-add-bp">${ICON.plus} Body part</button><button class="btn primary" data-act="done">Done</button></div>`;
 };
@@ -881,16 +910,15 @@ function exBlock(ex, date, idx, u) {
   let cells = '';
   for (let n = 1; n <= count; n++) {
     const r = cur.find(x => x.set === n), p = last?.[n - 1];
-    const rv = r?.reps ?? '';
-    const wv = r && r.weight != null ? (r.unit === u ? r.weight : roundW(conv(r.weight, r.unit, u), u)) : '';
-    const rp = p?.reps ?? 'reps';
-    const wp = p && p.weight != null ? fmtW(conv(p.weight, p.unit, u), u) : u;
-    const lbl = `${esc(ex.name)} set ${n}`;
+    const def = defReps(ex, n);
+    const wv = r && r.weight != null ? (r.unit === u ? r.weight : roundW(conv(r.weight, r.unit, u), u)) : null;
+    const val = r ? setEntry(r.reps, wv, def) : '';
+    const ph = p ? setEntry(p.reps, p.weight != null ? roundW(conv(p.weight, p.unit, u), u) : null, def) : u;
+    // data-w0/u0/wv: the stored weight and what the box shows, so an unchanged weight keeps its original unit.
+    const orig = wv != null ? ` data-w0="${r.weight}" data-u0="${r.unit}" data-wv="${wv}"` : '';
     cells += `<div class="set${r ? ' filled' : ''}">
-      <input class="reps" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="3" enterkeyhint="next" aria-label="${lbl} reps"
-        data-ex="${ex.id}" data-n="${n}" data-f="reps" value="${rv}" placeholder="${esc(rp)}"><span class="at">⋅</span><input
-        class="wt" type="text" inputmode="decimal" maxlength="6" enterkeyhint="next" aria-label="${lbl} weight"
-        data-ex="${ex.id}" data-n="${n}" data-f="w" value="${wv}" placeholder="${esc(wp)}"></div>`;
+      <input type="text" inputmode="decimal" maxlength="12" enterkeyhint="next" aria-label="${esc(ex.name)} set ${n}: ${u}, or reps.${u}"
+        data-ex="${ex.id}" data-n="${n}" data-def="${def}"${orig} value="${esc(val)}" placeholder="${esc(ph)}"></div>`;
   }
   const lastTxt = last
     ? `<button type="button" class="last" data-act="hist" data-ex="${ex.id}" title="View history">${esc(fmtDate(lastDate))}: ${esc(fmtSets(last, u))}${noteOf(lastDate, ex.id) ? '<sup class="note-mark">*</sup>' : ''}</button>`
@@ -917,13 +945,13 @@ Views.exercises = () => {
       <div class="card-head"><h2>${esc(bp.name)}</h2><span class="count">${exs.length}</span>
         <button class="icon-btn" data-act="bp-menu" data-bp="${bp.id}" aria-label="${esc(bp.name)} options">${ICON.more}</button></div>
       ${exs.map(ex => `<div class="ex-row">
-        <button class="ex-name" data-act="ex-edit" data-ex="${ex.id}">${esc(ex.name)}</button>
+        <button class="ex-name" data-act="ex-edit" data-ex="${ex.id}">${esc(ex.name)}<small>${repsText(ex)} reps</small></button>
         <div class="stepper"><button data-act="ex-sets" data-ex="${ex.id}" data-d="-1" aria-label="Fewer sets">−</button><span>${ex.sets} set${ex.sets === 1 ? '' : 's'}</span><button data-act="ex-sets" data-ex="${ex.id}" data-d="1" aria-label="More sets">+</button></div>
         <button class="icon-btn" data-act="ex-menu" data-ex="${ex.id}" aria-label="${esc(ex.name)} options">${ICON.more}</button></div>`).join('')}
       <button class="add-row" data-act="ex-add" data-bp="${bp.id}">${ICON.plus} Add exercise</button>
     </section>`;
   }).join('');
-  return `${list.length ? '<p class="hint">Exercises appear in a workout in this order. The number of sets is the default for each workout.</p>'
+  return `${list.length ? '<p class="hint">Exercises appear in a workout in this order. Sets and reps are the defaults for each workout.</p>'
       : '<div class="empty">No body parts yet.<br>Add one (for example “Chest”), then add its exercises.</div>'}
     ${cards}
     <button class="btn block" data-act="bp-add">${ICON.plus} Add body part</button>
@@ -1531,9 +1559,11 @@ async function editExercise(ex) {
   const r = await formSheet('Edit exercise', [
     { name: 'name', label: 'Exercise name', value: ex.name, required: true },
     { name: 'sets', label: 'Default sets', type: 'number', value: ex.sets, attrs: 'inputmode="numeric" min="1" max="12"' },
+    repsField(repsText(ex)),
   ]);
   if (!r) return;
   ex.name = r.name; ex.sets = clampSets(r.sets);
+  setRepsFrom(ex, r.reps);
   Store.put('ex', ex.id, ex);
   render();
 }
@@ -1733,7 +1763,7 @@ const A = {
     const ex = el.dataset.ex, n = +el.dataset.count + 1;
     setCfg(setsKey(view.date, ex), n);
     render();
-    $(`.set input.reps[data-ex="${ex}"][data-n="${n}"]`)?.focus();
+    $(`.set input[data-ex="${ex}"][data-n="${n}"]`)?.focus();
   },
   'rm-set': async el => {
     const ex = el.dataset.ex, n = +el.dataset.count, date = view.date;
@@ -1793,10 +1823,12 @@ const A = {
     const r = await formSheet(`New ${bp.name} exercise`, [
       { name: 'name', label: 'Exercise name', placeholder: 'e.g. Flat Press', required: true },
       { name: 'sets', label: 'Default sets', type: 'number', value: 4, attrs: 'inputmode="numeric" min="1" max="12"' },
+      repsField(String(DEF_REPS)),
     ], 'Add');
     if (!r) return;
-    const id = uid();
-    Store.put('ex', id, { id, bpId, name: r.name, sets: clampSets(r.sets), order: nextOrder(exsOf(bpId)) });
+    const id = uid(), ex = { id, bpId, name: r.name, sets: clampSets(r.sets), order: nextOrder(exsOf(bpId)) };
+    setRepsFrom(ex, r.reps);
+    Store.put('ex', id, ex);
     render();
   },
   'ex-edit': el => editExercise(Store.ex.get(el.dataset.ex)),
@@ -1831,24 +1863,22 @@ const A = {
    Set entry — each set saves to its own record immediately
    ========================================================= */
 function saveSetInput(inp) {
-  inp.value = inp.dataset.f === 'reps' ? inp.value.replace(/\D/g, '') : inp.value.replace(/[^\d.,]/g, '');
+  inp.value = inp.value.replace(/,/g, '.').replace(/[^\d.]/g, '');
   const cell = inp.closest('.set'), exId = inp.dataset.ex, n = +inp.dataset.n, date = view.date;
-  const key = `${date}_${exId}_${n}`, old = Store.set.get(key);
-  const rv = $('.reps', cell).value.trim(), wv = $('.wt', cell).value.trim().replace(',', '.');
-  let reps = rv === '' ? null : parseInt(rv, 10);
-  let wNum = wv === '' ? null : parseFloat(wv);
-  if (!Number.isFinite(reps)) reps = null;
-  if (!Number.isFinite(wNum)) wNum = null;
-  if (reps == null && wNum == null) {
-    if (old) Store.del('set', key);
+  const key = `${date}_${exId}_${n}`, t = inp.value;
+  const e = t ? parseEntry(t, +inp.dataset.def) : null;
+  cell.classList.toggle('invalid', !!t && !e);
+  // Every keystroke saves, so an unreadable entry (e.g. "12." mid-typing) holds no record until it's fixed.
+  if (!e) {
+    if (Store.set.has(key)) Store.del('set', key);
     cell.classList.remove('filled');
     return;
   }
-  // Keep the originally-entered weight & unit unless the weight itself was edited (lossless unit toggling).
-  let weight = wNum, u = unit();
-  if (inp.dataset.f !== 'w' && old && old.weight != null && wNum != null) { weight = old.weight; u = old.unit; }
+  // Lossless units: if the weight is the one that was shown, keep the stored weight & unit.
+  let weight = e.w, u = unit();
+  if (inp.dataset.w0 != null && e.w === +inp.dataset.wv) { weight = +inp.dataset.w0; u = inp.dataset.u0; }
   const ex = Store.ex.get(exId);
-  Store.put('set', key, { date, exId, bpId: ex.bpId, set: n, reps, weight, unit: u, ts: Date.now() });
+  Store.put('set', key, { date, exId, bpId: ex.bpId, set: n, reps: e.reps, weight, unit: u, ts: Date.now() });
   cell.classList.add('filled');
 }
 
